@@ -1,0 +1,28 @@
+# ===== Maven =====
+target/
+*.jar
+*.war
+*.class
+
+# ===== IDE =====
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.project
+.classpath
+
+# ===== 日志与运行时 =====
+logs/
+*.log
+*.pid
+
+# ===== 系统文件 =====
+.DS_Store
+Thumbs.db
+
+# ===== 本地环境 =====
+.env
+*.local

@@ -1,0 +1,91 @@
+server:
+  port: 19302
+
+spring:
+  application:
+    name: alibaba-consumer
+
+  # ==================== Nacos 配置中心（Spring Boot 3.x 方式） ====================
+  # ★★★ 注意路径：是【spring.config.import】，不是 spring.cloud.config.import！
+  #   写错层级启动直接失败："No spring.config.import property has been defined"
+  config:
+    import:
+      # ★ 占位符只能用早期就绪的属性（${file-extension} 会解析失败）
+      - optional:nacos:${spring.application.name}.yaml
+
+  cloud:
+    # ==================== Nacos 服务注册与发现 ====================
+    nacos:
+      discovery:
+        server-addr: 127.0.0.1:8848
+        namespace: public
+        group: DEFAULT_GROUP
+        service: alibaba-consumer
+        weight: 1
+
+      config:
+        server-addr: 127.0.0.1:8848
+        namespace: public
+        group: DEFAULT_GROUP
+        file-extension: yaml
+        refresh-enabled: true
+
+    # ==================== Sentinel ====================
+    sentinel:
+      transport:
+        dashboard: 127.0.0.1:8718
+        port: 8718
+      eager: true
+      log:
+        dir: /root/alibaba-logs/sentinel
+
+    # ==================== OpenFeign ====================
+    openfeign:
+      # ★ 打印 Feign 的请求详情（观察服务发现选中的实例）
+      client:
+        config:
+          default:
+            loggerLevel: basic
+            connectTimeout: 3000
+            readTimeout: 5000
+      # ★★★ Feign 熔断器开关 —— 决定 fallbackFactory 是否生效！
+      #
+      #   开启（true）时，Feign 的调用被 Sentinel 的 SentinelFeign 包装：
+      #     · 资源名自动生成为 "POST http://{serviceName}/{path}"
+      #     · 调用异常或熔断打开时，走 fallback / fallbackFactory
+      #
+      #   ★ 实测踩坑：设为 false 时 fallbackFactory【不会】被调用，
+      #     异常直接抛给调用方 —— 表现为"降级代码写了但永远不执行"。
+      #   ⇒ 需要用 Sentinel 管控 Feign 调用时，必须开启它。
+      circuitbreaker:
+        enabled: true
+        # ★ 熔断器状态变更时是否请求 Sentinel（走 Sentinel 规则）
+        enable-spring-cloud-circuitbreaker: false
+
+    # ==================== 负载均衡 ====================
+    loadbalancer:
+      # ★ Nacos 返回的实例列表缓存时间
+      cache:
+        ttl: 5s
+      # ★ 负载均衡策略：RoundRobin（默认）/ Random / WeightedRandom
+      #   Sentinel 整合后可用 SentinelWeightedRandom
+      health-check:
+        initial-delay: 0s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,env,metrics,beans,nacosdiscovery
+  endpoint:
+    health:
+      show-details: always
+
+logging:
+  level:
+    com.example.alibaba: INFO
+    com.alibaba.nacos: INFO
+    com.alibaba.csp.sentinel: INFO
+    org.springframework.cloud.openfeign: INFO
+  pattern:
+    console: "%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"

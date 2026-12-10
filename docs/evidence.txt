@@ -1,0 +1,224 @@
+############################################################
+# 【0】环境与启动状态
+############################################################
+  Kafka/Nacos 依赖: 200  (Nacos 127.0.0.1:8848)
+  Sentinel Dashboard: 200
+  provider: {"status":"UP","components":{"discoveryC
+  consumer: {"status":"UP","components":{"discoveryC
+
+############################################################
+# 【1】Sentinel 规则加载确认（编程式）
+############################################################
+c.e.a.p.c.SentinelRuleInitializer - [Sentinel] 流控规则已加载（2 条）:
+c.e.a.p.c.SentinelRuleInitializer -   资源=orderCreate, 限流类型=QPS, 阈值=5.0 次/秒, 策略=直接
+c.e.a.p.c.SentinelRuleInitializer -   资源=hotProduct, 限流类型=并发线程数, 阈值=2.0 个
+c.e.a.p.c.SentinelRuleInitializer - [Sentinel] 熔断规则已加载（1 条）:
+c.e.a.p.c.SentinelRuleInitializer -   资源=slowQuery, 策略=RT慢调用比例, RT阈值=1000.0ms, 慢调用比例阈值=0.5, 熔断时长=5s, 最小请求数=3, 统计间隔=10000ms
+c.e.a.p.c.SentinelRuleInitializer - [Sentinel] 热点参数规则已加载:
+c.e.a.p.c.SentinelRuleInitializer -   资源=hotProduct, 参数索引=1 (productId), 默认阈值=100.0 QPS, 统计窗口=10s
+c.e.a.p.c.SentinelRuleInitializer -     热点值=hot-1, 该值单独阈值=1 QPS
+c.e.a.c.c.ConsumerSentinelRuleInitializer - [Sentinel-Consumer] 消费侧流控规则已加载:
+c.e.a.c.c.ConsumerSentinelRuleInitializer -   资源=consumerInvoke, 限流类型=QPS, 阈值=8.0 次/秒
+
+############################################################
+# 【2】Nacos 服务注册 —— 实例列表
+############################################################
+{"count":2,"doms":["alibaba-provider","alibaba-consumer"]}
+--- alibaba-provider 实例 ---
+  服务名: DEFAULT_GROUP@@alibaba-provider | 分组: DEFAULT_GROUP
+  实例: 192.168.1.11:19301  weight=1.0 healthy=True enabled=True ephemeral=True 源=SPRING_CLOUD
+--- alibaba-consumer 实例 ---
+  实例: 192.168.1.11:19302  healthy=True
+
+############################################################
+# 【3】服务发现 + Feign 调用（走 LoadBalancer）
+############################################################
+--- 直接调用 provider ---
+{"orderId":"ORD-DIRECT","userId":"u1","amount":88.8,"status":"CREATED"}
+--- 通过 consumer 的 Feign 调用 provider ---
+{"orderId":"ORD-FEIGN","userId":"u2","amount":99.9,"status":"CREATED"}
+--- Feign 走服务发现的证据（日志）---
+  o.s.c.o.FeignClientFactoryBean - For 'alibaba-provider' URL not provided. Will try picking an instance via load-balancing.
+
+############################################################
+# 【4】Nacos 配置中心 —— 动态刷新
+############################################################
+--- 刷新前的配置 ---
+{"greeting":"你好，Nacos 动态刷新！","orderPrefix":"NACOS-DYNAMIC-","timeoutMs":8888,"beanCreatedAt":1796867925404,"readCount":1}
+--- 向 Nacos 发布新配置 ---
+true
+  等待推送（长轮询 → RefreshEvent → @RefreshScope 重建）...
+--- 刷新后的配置（beanCreatedAt 变化 = Bean 被重建）---
+{"greeting":"你好，Nacos 动态刷新！","orderPrefix":"NACOS-DYNAMIC-","timeoutMs":8888,"beanCreatedAt":1796867925404,"readCount":2}
+--- 配置变化对业务的影响 ---
+{"orderId":"NACOS-DYNAMIC-u9-1796867993583","greeting":"你好，Nacos 动态刷新！"}
+--- provider 日志中的刷新链路 ---
+
+############################################################
+# 【5】Sentinel 流控 —— QPS 限流（规则：orderCreate QPS=5）
+############################################################
+    第 1 次 → status=CREATED
+    第 2 次 → status=CREATED
+    第 3 次 → status=CREATED
+    第 4 次 → status=CREATED
+    第 5 次 → status=CREATED
+    第 6 次 → status=BLOCKED_BY_SENTINEL
+    第 7 次 → status=BLOCKED_BY_SENTINEL
+    第 8 次 → status=BLOCKED_BY_SENTINEL
+    第 9 次 → status=BLOCKED_BY_SENTINEL
+    第 10 次 → status=BLOCKED_BY_SENTINEL
+    第 11 次 → status=BLOCKED_BY_SENTINEL
+    第 12 次 → status=BLOCKED_BY_SENTINEL
+--- provider 限流日志 ---
+  c.e.a.provider.service.OrderService - [Provider-限流] 触发 blockHandler orderId=ORD-FLOW-10, 异常类型=FlowException, 规则=FlowRule
+  c.e.a.provider.service.OrderService - [Provider-限流] 触发 blockHandler orderId=ORD-FLOW-11, 异常类型=FlowException, 规则=FlowRule
+  c.e.a.provider.service.OrderService - [Provider-限流] 触发 blockHandler orderId=ORD-FLOW-12, 异常类型=FlowException, 规则=FlowRule
+
+############################################################
+# 【6】Sentinel fallback —— 业务异常降级
+############################################################
+{"orderId":"ORD-FAIL-1","userId":"fallback-user","amount":0.0,"status":"FALLBACK: IllegalStateException"}
+  c.e.a.provider.service.OrderService - [Provider-降级] alwaysFail 降级 orderId=ORD-FAIL-1, 异常=模拟业务异常: ORD-FAIL-1
+
+############################################################
+# 【7】Sentinel 熔断 —— RT 慢调用比例
+############################################################
+  规则: slowQuery, RT阈值=1000ms, 慢调用比例≥0.5, 最小请求数=3, 统计窗口=10s, 熔断5s
+  并发发起 6 次 sleep=1500ms 的慢调用
+    请求 4 → status=CREATED
+    请求 1 → status=CREATED
+    请求 2 → status=CREATED
+    请求 3 → status=CREATED
+    请求 6 → status=CREATED
+    请求 5 → status=CREATED
+--- provider 熔断日志 ---
+  09:58:42.563 [main] INFO  c.e.a.p.c.SentinelRuleInitializer -   资源=slowQuery, 策略=RT慢调用比例, RT阈值=1000.0ms, 慢调用比例阈值=0.5, 熔断时长=5s, 最小请求数=3, 统计间隔=10000ms
+
+############################################################
+# 【8】Sentinel 热点参数限流
+############################################################
+  规则: hotProduct, 参数索引=1(productId), 默认阈值=100 QPS, hot-1 单独 1 QPS
+--- hot-1（热点值，单独 1 QPS）连发 4 次 ---
+    第 1 次 → status=HOT
+    第 2 次 → status=HOT_BLOCKED
+    第 3 次 → status=HOT_BLOCKED
+    第 4 次 → status=HOT_BLOCKED
+--- cold-9（非热点值，走默认阈值 100 QPS）连发 4 次 ---
+    第 1 次 → status=HOT
+    第 2 次 → status=HOT
+    第 3 次 → status=HOT
+    第 4 次 → status=HOT
+--- provider 热点限流日志 ---
+  c.e.a.provider.service.OrderService - [Provider] 热点参数调用 userId=u1, productId=cold-9
+  c.e.a.provider.service.OrderService - [Provider] 热点参数调用 userId=u1, productId=cold-9
+  c.e.a.provider.service.OrderService - [Provider] 热点参数调用 userId=u1, productId=cold-9
+  c.e.a.provider.service.OrderService - [Provider] 热点参数调用 userId=u1, productId=cold-9
+
+############################################################
+# 【9】Feign fallback —— 下游返回 500 时的降级
+############################################################
+{"orderId":"ORD-FB-1","userId":"unknown","amount":0.0,"status":"FEIGN_FALLBACK: InternalServerError"}
+--- consumer 侧 Feign 降级日志 ---
+  c.e.a.c.c.ProviderClientFallbackFactory - [Consumer-降级] 创建 fallback 实例，根因=InternalServerError
+  c.e.a.c.c.ProviderClientFallbackFactory - [Consumer-降级] 方法=error, orderId=ORD-FB-1, 第 1 次降级, 根因=InternalServerError: [500] during [POST] to [http://alibaba-provider/provider/orders/error?orderId=ORD-FB-1] [ProviderClient#error(String)]: [{"orderId":"ORD-FB-1","userId":"error-user","amount":0.0,"status":"SERVER_ERROR"}]
+  c.e.a.c.c.ProviderClientFallbackFactory - [Consumer-降级] 创建 fallback 实例，根因=InternalServerError
+  c.e.a.c.c.ProviderClientFallbackFactory - [Consumer-降级] 方法=error, orderId=ORD-FB-1, 第 2 次降级, 根因=InternalServerError: [500] during [POST] to [http://alibaba-provider/provider/orders/error?orderId=ORD-FB-1] [ProviderClient#error(String)]: [{"orderId":"ORD-FB-1","userId":"error-user","amount":0.0,"status":"SERVER_ERROR"}]
+
+############################################################
+# 【10】消费方侧独立限流（规则：consumerInvoke QPS=8）
+############################################################
+    第 1 次 → status=CREATED
+    第 2 次 → status=CREATED
+    第 3 次 → status=CREATED
+    第 4 次 → status=CREATED
+    第 5 次 → status=CREATED
+    第 6 次 → status=BLOCKED_BY_SENTINEL
+    第 7 次 → status=BLOCKED_BY_SENTINEL
+    第 8 次 → status=BLOCKED_BY_SENTINEL
+    第 9 次 → status=CONSUMER_BLOCKED: FlowException
+    第 10 次 → status=CONSUMER_BLOCKED: FlowException
+    第 11 次 → status=CONSUMER_BLOCKED: FlowException
+    第 12 次 → status=CONSUMER_BLOCKED: FlowException
+
+############################################################
+# 【11】Sentinel Dashboard 实时监控
+############################################################
+--- 应用列表 ---
+  应用: alibaba-consumer  机器数=1  dead=False
+    机器: 192.168.1.11:8720  版本=1.8.8  healthy=True
+  应用: alibaba-provider  机器数=1  dead=False
+    机器: 192.168.1.11:8721  版本=1.8.8  healthy=True
+  应用: sentinel-dashboard  机器数=1  dead=False
+    机器: 192.168.1.11:8719  版本=1.8.8  healthy=True
+--- 资源名列表 ---
+{"success":true,"code":0,"msg":"success","data":["alibaba-consumer","alibaba-provider","sentinel-dashboard"]}
+--- 资源实时 QPS 排名 ---
+    {'success': True, 'code': 0, 'msg': 'success', 'data': {'pageIndex': 1, 'metric': {'orderCreate': [{'id': None, 'app': 'alibaba-provider', 'timestamp': 1796867993000, 'gmtCreate': 1796867998678, 'resource': 'orderCreate', 'passQps': 5, 'blockQps': 5, 'successQps': 5, 'exceptionQps': 0, 'rt': 0.0, 'c
+--- 熔断规则（Dashboard 视角）---
+    {'success': False, 'code': -1, 'msg': "ip can't be null or empty", 'data': None}
+
+############################################################
+# 【12】Nacos 配置中心 —— API 侧确认
+############################################################
+demo:
+  greeting: 你好，Nacos 动态刷新！
+  order-prefix: NACOS-DYNAMIC-
+  timeout-ms: 8888
+{"totalCount":1,"pageNumber":1,"pagesAvailable":1,"pageItems":[{"id":"1104941358588669952","dataId":"alibaba-provider.yaml","group":"DEFAULT_GROUP","content":"demo:\n  greeting: 你好，Nacos 动态刷新！\n  order-prefix: NACOS-DYNAMIC-\n  timeout-ms: 8888","md5":null,"encryptedDataKey":null,"te
+
+############################################################
+# 【13】错误统计
+############################################################
+  provider ERROR: 0
+0
+  consumer ERROR: 2
+############ 1. Dashboard 规则查询（带 ip 参数）############
+  provider 机器 IP: 192.168.1.11
+
+--- 流控规则 ---
+{"timestamp":"2026-12-10T02:00:45.980+00:00","status":404,"error":"Not Found","path":"/flow/rules.json"}
+  404  /app/flow/rules.json
+  404  /flow/rules.json
+  404  /app/flow/v1/rules.json
+  404  /app/flow/v2/rules.json
+  404  /app/flow/v2/flowRules.json
+  404  /app/flow/rules
+
+############ 2. Dashboard 实时指标（结构化）############
+  资源=orderCreate      passQps=0     blockQps=2     successQps=0     exceptionQps=0    rt=0.0
+  资源=orderCreate      passQps=5     blockQps=3     successQps=5     exceptionQps=0    rt=0.0
+  资源=hotProduct       passQps=1     blockQps=3     successQps=1     exceptionQps=0    rt=28.0
+  资源=hotProduct       passQps=4     blockQps=0     successQps=4     exceptionQps=0    rt=0.0
+  资源=/provider/orders/protected passQps=2     blockQps=0     successQps=2     exceptionQps=0    rt=2.0
+  资源=/provider/orders/protected passQps=8     blockQps=0     successQps=8     exceptionQps=0    rt=3.0
+  资源=/provider/orders/hot passQps=4     blockQps=0     successQps=4     exceptionQps=0    rt=10.0
+  资源=/provider/orders/hot passQps=4     blockQps=0     successQps=4     exceptionQps=0    rt=2.0
+  资源=slowQuery        passQps=6     blockQps=0     successQps=0     exceptionQps=0    rt=0.0
+  资源=slowQuery        passQps=0     blockQps=0     successQps=6     exceptionQps=0    rt=1500.0
+  资源=/provider/orders/slow passQps=6     blockQps=0     successQps=0     exceptionQps=0    rt=0.0
+  资源=/provider/orders/slow passQps=0     blockQps=0     successQps=6     exceptionQps=0    rt=1502.0
+
+############ 3. consumer 的 ERROR 是什么 ############
+09:59:18.780 [http-nio-19302-exec-1] INFO  o.s.web.servlet.DispatcherServlet - Completed initialization in 2 ms
+09:59:18.934 [http-nio-19302-exec-1] INFO  c.a.c.s.e.SentinelHealthIndicator - Find sentinel dashboard server list: [Endpoint{protocol=HTTP, host='127.0.0.1, port=8718}]
+09:59:30.813 [http-nio-19302-exec-3] WARN  c.e.a.c.c.ProviderClientFallbackFactory - [Consumer-降级] 创建 fallback 实例，根因=InternalServerError
+09:59:30.814 [http-nio-19302-exec-3] WARN  c.e.a.c.c.ProviderClientFallbackFactory - [Consumer-降级] 方法=error, orderId=ORD-FB-1, 第 1 次降级, 根因=InternalServerError: [500] during [POST] to [http://alibaba-provider/provider/orders/error?orderId=ORD-FB-1] [ProviderClient#error(String)]: [{"orderId":"ORD-FB-1","userId":"error-user","amount":0.0,"status":"SERVER_ERROR"}]
+09:59:39.394 [http-nio-19302-exec-4] INFO  c.a.c.s.e.SentinelHealthIndicator - Find sentinel dashboard server list: [Endpoint{protocol=HTTP, host='127.0.0.1, port=8718}]
+09:59:39.511 [http-nio-19302-exec-5] INFO  c.e.a.c.service.OrderInvokeService - [Consumer] 调用 provider 创建订单 orderId=ORD-FEIGN
+10:00:01.027 [http-nio-19302-exec-6] WARN  c.e.a.c.c.ProviderClientFallbackFactory - [Consumer-降级] 创建 fallback 实例，根因=InternalServerError
+10:00:01.027 [http-nio-19302-exec-6] WARN  c.e.a.c.c.ProviderClientFallbackFactory - [Consumer-降级] 方法=error, orderId=ORD-FB-1, 第 2 次降级, 根因=InternalServerError: [500] during [POST] to [http://alibaba-provider/provider/orders/error?orderId=ORD-FB-1] [ProviderClient#error(String)]: [{"orderId":"ORD-FB-1","userId":"error-user","amount":0.0,"status":"SERVER_ERROR"}]
+10:00:01.053 [http-nio-19302-exec-8] INFO  c.e.a.c.service.OrderInvokeService - [Consumer] 受保护地调用 provider orderId=ORD-CI-1
+10:00:01.100 [http-nio-19302-exec-10] INFO  c.e.a.c.service.OrderInvokeService - [Consumer] 受保护地调用 provider orderId=ORD-CI-2
+10:00:01.149 [http-nio-19302-exec-2] INFO  c.e.a.c.service.OrderInvokeService - [Consumer] 受保护地调用 provider orderId=ORD-CI-3
+10:00:01.206 [http-nio-19302-exec-4] INFO  c.e.a.c.service.OrderInvokeService - [Consumer] 受保护地调用 provider orderId=ORD-CI-4
+10:00:01.286 [http-nio-19302-exec-6] INFO  c.e.a.c.service.OrderInvokeService - [Consumer] 受保护地调用 provider orderId=ORD-CI-5
+10:00:01.356 [http-nio-19302-exec-8] INFO  c.e.a.c.service.OrderInvokeService - [Consumer] 受保护地调用 provider orderId=ORD-CI-6
+10:00:01.426 [http-nio-19302-exec-10] INFO  c.e.a.c.service.OrderInvokeService - [Consumer] 受保护地调用 provider orderId=ORD-CI-7
+10:00:01.501 [http-nio-19302-exec-2] INFO  c.e.a.c.service.OrderInvokeService - [Consumer] 受保护地调用 provider orderId=ORD-CI-8
+10:00:01.568 [http-nio-19302-exec-4] WARN  c.e.a.c.service.OrderInvokeService - [Consumer-限流] consumerInvoke 被限流 orderId=ORD-CI-9, 异常=FlowException
+10:00:01.609 [http-nio-19302-exec-6] WARN  c.e.a.c.service.OrderInvokeService - [Consumer-限流] consumerInvoke 被限流 orderId=ORD-CI-10, 异常=FlowException
+10:00:01.650 [http-nio-19302-exec-7] WARN  c.e.a.c.service.OrderInvokeService - [Consumer-限流] consumerInvoke 被限流 orderId=ORD-CI-11, 异常=FlowException
+10:00:01.691 [http-nio-19302-exec-9] WARN  c.e.a.c.service.OrderInvokeService - [Consumer-限流] consumerInvoke 被限流 orderId=ORD-CI-12, 异常=FlowException
+
+############ 4. Dashboard 机器规则（machines 端点可用）############
+{"success":true,"code":0,"msg":"success","data":null}
